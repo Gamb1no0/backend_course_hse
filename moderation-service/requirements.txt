@@ -1,0 +1,4 @@
+fastapi[standard]==0.162.7
+pydantic==2.14.3
+pytest==9.2.0
+httpx==0.28.1
