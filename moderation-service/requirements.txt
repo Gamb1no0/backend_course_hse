@@ -2,3 +2,7 @@ fastapi[standard]==0.162.7
 pydantic==2.14.3
 pytest==9.2.0
 httpx==0.28.1
+asyncpg==0.32.0
+psycopg2-binary==2.9.13
+yandex-pgmigrate==1.0.13
+pytest-asyncio==1.5.0

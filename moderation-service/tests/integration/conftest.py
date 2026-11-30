@@ -1,0 +1,101 @@
+import os
+from pathlib import Path
+import subprocess
+import sysconfig
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from uuid import uuid4
+
+import asyncpg
+import httpx
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from database import DEFAULT_DATABASE_URL, get_items_repository
+from main import app
+from repository import ItemsRepository, UsersRepository
+from schemas import ItemCreate, UserCreate
+
+
+@pytest.fixture(scope="session")
+def database_url():
+    """A new schema per run; never touch existing application tables."""
+    admin_url = os.getenv("TEST_DATABASE_URL", DEFAULT_DATABASE_URL)
+    name = "moderation_test_" + uuid4().hex
+    parts = urlsplit(admin_url)
+    query = dict(parse_qsl(parts.query))
+    query["search_path"] = name
+    url = parts._replace(query=urlencode(query)).geturl()
+    admin = psycopg2.connect(admin_url, connect_timeout=5)
+    admin.autocommit = True
+    try:
+        with admin.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        try:
+            migration_cli = Path(sysconfig.get_path("scripts")) / (
+                "pgmigrate.exe" if os.name == "nt" else "pgmigrate"
+            )
+            command = [
+                str(migration_cli), "-d", str(Path(__file__).resolve().parents[2] / "db"),
+                "-c", admin_url, "-m", name, "-t", "latest", "migrate",
+                "-s", f"SET search_path TO {name}",
+            ]
+            # Applying the same migrations twice must be safe.
+            for _ in range(2):
+                subprocess.run(command, check=True, text=True, timeout=30)
+            yield url
+        finally:
+            with admin.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+    finally:
+        admin.close()
+
+
+@pytest.fixture
+async def connection(database_url):
+    connection = await asyncpg.connect(database_url, timeout=5)
+    transaction = connection.transaction()
+    await transaction.start()
+    try:
+        yield connection
+    finally:
+        await transaction.rollback()
+        await connection.close()
+
+
+@pytest.fixture
+def users(connection):
+    return UsersRepository(connection)
+
+
+@pytest.fixture
+def items(connection):
+    return ItemsRepository(connection)
+
+
+@pytest.fixture
+async def seller(users):
+    return await users.create(UserCreate(
+        first_name="Иван", last_name="O'Connor", is_verified=False, violations_qty=2,
+    ))
+
+
+@pytest.fixture
+async def item(items, seller):
+    return await items.create(ItemCreate(
+        seller_id=seller.id, name="Велосипед", description="It's a city bicycle",
+        category=7, images_qty=0,
+    ))
+
+
+@pytest.fixture
+async def api(items):
+    app.dependency_overrides[get_items_repository] = lambda: items
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_items_repository)

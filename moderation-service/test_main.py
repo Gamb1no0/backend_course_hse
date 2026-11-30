@@ -1,18 +1,9 @@
 from unittest.mock import Mock
 
 import pytest
-from fastapi.testclient import TestClient
 
 import repository
 import service
-from main import app
-
-
-@pytest.fixture
-def client():
-    # This option lets tests inspect 500 responses instead of re-raising errors.
-    with TestClient(app, raise_server_exceptions=False) as client:
-        yield client
 
 
 @pytest.fixture
@@ -106,7 +97,7 @@ def test_internal_error(client, payload, monkeypatch, module, function):
 def test_documentation(client):
     assert client.get("/docs").status_code == 200
     schema = client.get("/openapi.json").json()
-    assert set(schema["paths"]) == {"/predict"}
+    assert set(schema["paths"]) == {"/predict", "/simple_predict"}
     responses = schema["paths"]["/predict"]["post"]["responses"]
     assert {"200", "400", "500"} <= responses.keys()
     assert "422" not in responses
