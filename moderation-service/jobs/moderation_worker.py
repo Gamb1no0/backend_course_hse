@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import random
+import signal
 from base64 import b64encode
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
@@ -196,8 +197,8 @@ async def handle_message(
     await consumer.commit({partition: message.offset + 1})
 
 
-async def run() -> None:
-    while True:
+async def run(shutdown: asyncio.Event) -> None:
+    while not shutdown.is_set():
         try:
             async with AsyncExitStack() as stack:
                 pool = await create_pool()
@@ -212,13 +213,37 @@ async def run() -> None:
                 )
                 stack.push_async_callback(consumer.stop)
                 await consumer.start()
-                async for message in consumer:
-                    await handle_message(pool, producer, consumer, message)
+                while not shutdown.is_set():
+                    # Poll one record so a stop request can leave prefetched offsets uncommitted.
+                    records = await consumer.getmany(timeout_ms=500, max_records=1)
+                    if shutdown.is_set():
+                        break
+                    for messages in records.values():
+                        for message in messages:
+                            await handle_message(pool, producer, consumer, message)
         except (KafkaError, *TRANSIENT_DATABASE_ERRORS) as exc:
+            if shutdown.is_set():
+                return
             logger.warning("Moderation worker reconnecting: %s", exc)
-            await asyncio.sleep(1)
+            try:
+                await asyncio.wait_for(shutdown.wait(), timeout=1)
+            except TimeoutError:
+                pass
+
+
+async def main() -> None:
+    shutdown = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGTERM, signal.SIGINT)
+    for signum in signals:
+        loop.add_signal_handler(signum, shutdown.set)
+    try:
+        await run(shutdown)
+    finally:
+        for signum in signals:
+            loop.remove_signal_handler(signum)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(run())
+    asyncio.run(main())
