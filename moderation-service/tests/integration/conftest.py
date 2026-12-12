@@ -11,8 +11,9 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from database import DEFAULT_DATABASE_URL, get_items_repository
+from database import DEFAULT_DATABASE_URL, get_items_repository, get_moderation_repository
 from main import app
+from moderation import ModerationRepository
 from repository import ItemsRepository, UsersRepository
 from schemas import ItemCreate, UserCreate
 
@@ -89,8 +90,9 @@ async def item(items, seller):
 
 
 @pytest.fixture
-async def api(items):
+async def api(items, connection):
     app.dependency_overrides[get_items_repository] = lambda: items
+    app.dependency_overrides[get_moderation_repository] = lambda: ModerationRepository(connection)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -99,3 +101,4 @@ async def api(items):
             yield client
     finally:
         app.dependency_overrides.pop(get_items_repository)
+        app.dependency_overrides.pop(get_moderation_repository)

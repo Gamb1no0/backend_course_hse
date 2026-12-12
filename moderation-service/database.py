@@ -6,9 +6,19 @@ from contextlib import asynccontextmanager
 import asyncpg
 from fastapi import FastAPI, Request
 
+from moderation import ModerationRepository
 from repository import ItemsRepository
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:5435/hw"
+TRANSIENT_DATABASE_ERRORS = (
+    OSError,  # Includes connection failures and timeouts.
+    asyncpg.PostgresConnectionError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.TooManyConnectionsError,
+    asyncpg.SerializationError,
+    asyncpg.DeadlockDetectedError,
+    asyncpg.QueryCanceledError,
+)
 
 
 async def create_pool() -> asyncpg.Pool:
@@ -33,3 +43,7 @@ async def lifespan(app: FastAPI):
 
 def get_items_repository(request: Request) -> ItemsRepository:
     return ItemsRepository(request.app.state.pool)
+
+
+def get_moderation_repository(request: Request) -> ModerationRepository:
+    return ModerationRepository(request.app.state.pool)

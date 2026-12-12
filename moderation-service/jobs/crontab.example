@@ -1,0 +1,2 @@
+# Replace /opt/backend_course_hse with the absolute path to the checkout.
+*/5 * * * * cd /opt/backend_course_hse/moderation-service && /opt/backend_course_hse/moderation-service/.venv/bin/python -m jobs.moderation_monitor >> /opt/backend_course_hse/moderation-service/logs/moderation_monitor_cron.log 2>&1

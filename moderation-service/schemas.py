@@ -1,4 +1,10 @@
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
+
+
+# PostgreSQL INTEGER identity values are positive signed 32-bit integers.
+PositiveId = Annotated[int, Field(gt=0, le=2_147_483_647)]
 
 
 class PredictRequest(BaseModel):
@@ -16,8 +22,19 @@ class PredictRequest(BaseModel):
 class SimplePredictRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    # PostgreSQL INTEGER identity values are positive signed 32-bit integers.
-    item_id: int = Field(gt=0, le=2_147_483_647)
+    item_id: PositiveId
+
+
+class ModerationAccepted(BaseModel):
+    task_id: int
+    status: Literal["pending"] = "pending"
+
+
+class ModerationResult(BaseModel):
+    task_id: int
+    status: Literal["pending", "completed", "failed"]
+    is_violation: bool | None
+    error_message: str | None
 
 
 class UserCreate(BaseModel):

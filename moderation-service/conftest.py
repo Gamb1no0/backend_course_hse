@@ -3,8 +3,16 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
+import audit
 import database
 from main import app
+
+
+@pytest.fixture(autouse=True)
+def audit_log(tmp_path, monkeypatch):
+    log = tmp_path / "logs" / "predictions.jsonl"
+    monkeypatch.setattr(audit, "AUDIT_LOG", log)
+    return log
 
 
 @pytest.fixture

@@ -1,3 +1,5 @@
+import json
+from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -95,6 +97,24 @@ def test_internal_error(client, items_repository, prediction_data, monkeypatch, 
     response = client.post("/simple_predict", json={"item_id": 1})
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error"}
+
+
+def test_background_audit(client, items_repository, prediction_data, audit_log):
+    items_repository.get_prediction_data.return_value = prediction_data
+    response = client.post("/simple_predict", json={"item_id": 1})
+    lines = audit_log.read_text().splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert datetime.fromisoformat(entry.pop("timestamp")).tzinfo is not None
+    assert entry == {"item_id": 1, "result": response.json(), "endpoint": "/simple_predict"}
+
+
+def test_audit_failure_preserves_response(client, items_repository, prediction_data, audit_log):
+    items_repository.get_prediction_data.return_value = prediction_data
+    audit_log.mkdir(parents=True)
+    response = client.post("/simple_predict", json={"item_id": 1})
+    assert response.status_code == 200
+    assert response.json() is False
 
 
 def test_documentation(client):

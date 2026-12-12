@@ -97,7 +97,9 @@ def test_internal_error(client, payload, monkeypatch, module, function):
 def test_documentation(client):
     assert client.get("/docs").status_code == 200
     schema = client.get("/openapi.json").json()
-    assert set(schema["paths"]) == {"/predict", "/simple_predict"}
+    assert set(schema["paths"]) == {
+        "/predict", "/simple_predict", "/async_predict", "/moderation_result/{task_id}",
+    }
     responses = schema["paths"]["/predict"]["post"]["responses"]
     assert {"200", "400", "500"} <= responses.keys()
     assert "422" not in responses

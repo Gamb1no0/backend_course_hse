@@ -1,17 +1,26 @@
 import logging
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BeforeValidator
 
+import audit
 import service
-from database import get_items_repository, lifespan
+from database import get_items_repository, get_moderation_repository, lifespan
+from moderation import ModerationRepository
 from repository import ItemsRepository
-from schemas import PredictRequest, SimplePredictRequest
+from schemas import ModerationAccepted, ModerationResult, PositiveId, PredictRequest, SimplePredictRequest
 
 app = FastAPI(title="Advertisement moderation", lifespan=lifespan)
 logger = logging.getLogger(__name__)
+
+
+def parse_path_id(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or len(value) > 10:
+        raise ValueError("Expected a positive integer ID")
+    return int(value)
 
 
 @app.exception_handler(service.ItemNotFoundError)
@@ -45,8 +54,10 @@ async def unexpected_error(request: Request, exc: Exception):
         "4XX": {"description": "Client error; request validation errors return 400"},
     },
 )
-def predict_handler(data: PredictRequest) -> bool:
-    return service.predict(data.is_verified_seller, data.images_qty)
+def predict_handler(data: PredictRequest, background_tasks: BackgroundTasks) -> bool:
+    result = service.predict(data.is_verified_seller, data.images_qty)
+    background_tasks.add_task(audit.log_prediction, data.item_id, result, "/predict")
+    return result
 
 
 @app.post(
@@ -61,6 +72,46 @@ def predict_handler(data: PredictRequest) -> bool:
 )
 async def simple_predict_handler(
     data: SimplePredictRequest,
+    background_tasks: BackgroundTasks,
     items: Annotated[ItemsRepository, Depends(get_items_repository)],
 ) -> bool:
-    return await service.simple_predict(data.item_id, items)
+    result = await service.simple_predict(data.item_id, items)
+    background_tasks.add_task(audit.log_prediction, data.item_id, result, "/simple_predict")
+    return result
+
+
+@app.post(
+    "/async_predict",
+    status_code=202,
+    responses={
+        400: {"description": "Invalid request data"},
+        404: {"description": "Item not found"},
+        "4XX": {"description": "Client error; request validation errors return 400"},
+    },
+)
+async def async_predict_handler(
+    data: SimplePredictRequest,
+    moderation: Annotated[ModerationRepository, Depends(get_moderation_repository)],
+) -> ModerationAccepted:
+    task_id = await moderation.create_task(data.item_id)
+    if task_id is None:
+        raise service.ItemNotFoundError(data.item_id)
+    return ModerationAccepted(task_id=task_id)
+
+
+@app.get(
+    "/moderation_result/{task_id}",
+    responses={
+        400: {"description": "Invalid request data"},
+        404: {"description": "Task not found"},
+        "4XX": {"description": "Client error; request validation errors return 400"},
+    },
+)
+async def moderation_result_handler(
+    task_id: Annotated[PositiveId, BeforeValidator(parse_path_id)],
+    moderation: Annotated[ModerationRepository, Depends(get_moderation_repository)],
+) -> ModerationResult:
+    result = await moderation.get_result(task_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return result
