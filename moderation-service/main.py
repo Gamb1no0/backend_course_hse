@@ -3,14 +3,13 @@ from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BeforeValidator
 
 import audit
 import service
-from database import get_items_repository, get_moderation_repository, lifespan
+from database import get_moderation_repository, lifespan
 from moderation import ModerationRepository
-from repository import ItemsRepository
 from schemas import ModerationAccepted, ModerationResult, PositiveId, PredictRequest, SimplePredictRequest
 
 app = FastAPI(title="Advertisement moderation", lifespan=lifespan)
@@ -54,8 +53,8 @@ async def unexpected_error(request: Request, exc: Exception):
         "4XX": {"description": "Client error; request validation errors return 400"},
     },
 )
-def predict_handler(data: PredictRequest, background_tasks: BackgroundTasks) -> bool:
-    result = service.predict(data.is_verified_seller, data.images_qty)
+async def predict_handler(data: PredictRequest, background_tasks: BackgroundTasks) -> bool:
+    result = await service.predict_with_delay(data.is_verified_seller, data.images_qty)
     background_tasks.add_task(audit.log_prediction, data.item_id, result, "/predict")
     return result
 
@@ -73,11 +72,31 @@ def predict_handler(data: PredictRequest, background_tasks: BackgroundTasks) -> 
 async def simple_predict_handler(
     data: SimplePredictRequest,
     background_tasks: BackgroundTasks,
-    items: Annotated[ItemsRepository, Depends(get_items_repository)],
+    moderation: Annotated[ModerationRepository, Depends(get_moderation_repository)],
 ) -> bool:
-    result = await service.simple_predict(data.item_id, items)
+    result = await moderation.get_prediction(data.item_id, service.predict_with_delay)
+    if result is None:
+        raise service.ItemNotFoundError(data.item_id)
     background_tasks.add_task(audit.log_prediction, data.item_id, result, "/simple_predict")
     return result
+
+
+@app.post(
+    "/close",
+    status_code=204,
+    response_class=Response,
+    responses={
+        400: {"description": "Invalid request data"},
+        404: {"description": "Item not found"},
+        "4XX": {"description": "Client error; request validation errors return 400"},
+    },
+)
+async def close_handler(
+    data: SimplePredictRequest,
+    moderation: Annotated[ModerationRepository, Depends(get_moderation_repository)],
+) -> None:
+    if not await moderation.close_item(data.item_id):
+        raise service.ItemNotFoundError(data.item_id)
 
 
 @app.post(

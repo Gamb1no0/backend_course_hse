@@ -46,7 +46,7 @@ class ItemsRepository:
             """
             INSERT INTO items (seller_id, name, description, category, images_qty)
             VALUES ($1, $2, $3, $4, $5)
-            RETURNING id, seller_id, name, description, category, images_qty
+            RETURNING id, seller_id, name, description, category, images_qty, is_closed
             """,
             data.seller_id, data.name, data.description, data.category, data.images_qty,
         )
@@ -55,7 +55,7 @@ class ItemsRepository:
     async def get_by_id(self, item_id: int) -> Item | None:
         row = await self.db.fetchrow(
             """
-            SELECT id, seller_id, name, description, category, images_qty
+            SELECT id, seller_id, name, description, category, images_qty, is_closed
             FROM items WHERE id = $1
             """,
             item_id,
@@ -69,7 +69,7 @@ class ItemsRepository:
                    i.name, i.description, i.category, i.images_qty
             FROM items AS i
             JOIN users AS u ON u.id = i.seller_id
-            WHERE i.id = $1
+            WHERE i.id = $1 AND NOT i.is_closed
             """,
             item_id,
         )

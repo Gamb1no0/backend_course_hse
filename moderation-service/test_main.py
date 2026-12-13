@@ -27,6 +27,15 @@ def test_service_rule(verified, images, expected):
     assert service.predict(verified, images) is expected
 
 
+@pytest.mark.parametrize("delay", [0.1, 6.0])
+async def test_model_delay_uses_expected_range(monkeypatch, model_sleep, delay):
+    choose_delay = Mock(return_value=delay)
+    monkeypatch.setattr(service, "uniform", choose_delay)
+    assert await service.predict_with_delay(False, 1) is True
+    choose_delay.assert_called_once_with(0.1, 6.0)
+    model_sleep.assert_awaited_once_with(delay)
+
+
 @pytest.mark.parametrize(
     "verified,images,expected",
     [(True, 0, True), (True, 2, True), (False, 0, False), (False, 1, True)],
@@ -98,7 +107,7 @@ def test_documentation(client):
     assert client.get("/docs").status_code == 200
     schema = client.get("/openapi.json").json()
     assert set(schema["paths"]) == {
-        "/predict", "/simple_predict", "/async_predict", "/moderation_result/{task_id}",
+        "/predict", "/simple_predict", "/async_predict", "/moderation_result/{task_id}", "/close",
     }
     responses = schema["paths"]["/predict"]["post"]["responses"]
     assert {"200", "400", "500"} <= responses.keys()

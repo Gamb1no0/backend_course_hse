@@ -11,9 +11,10 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from database import DEFAULT_DATABASE_URL, get_items_repository, get_moderation_repository
+from database import DEFAULT_DATABASE_URL, get_moderation_repository
 from main import app
 from moderation import ModerationRepository
+from prediction_cache import DEFAULT_REDIS_URL, PredictionCache, create_redis
 from repository import ItemsRepository, UsersRepository
 from schemas import ItemCreate, UserCreate
 
@@ -90,9 +91,31 @@ async def item(items, seller):
 
 
 @pytest.fixture
-async def api(items, connection):
-    app.dependency_overrides[get_items_repository] = lambda: items
-    app.dependency_overrides[get_moderation_repository] = lambda: ModerationRepository(connection)
+def redis_url():
+    return os.getenv("TEST_REDIS_URL", DEFAULT_REDIS_URL)
+
+
+@pytest.fixture
+async def prediction_cache(redis_url):
+    prefix = f"moderation:test:{uuid4().hex}"
+    async with create_redis(redis_url) as redis:
+        await redis.ping()
+        try:
+            yield PredictionCache(redis, prefix=prefix)
+        finally:
+            keys = [key async for key in redis.scan_iter(match=f"{prefix}:*")]
+            if keys:
+                await redis.delete(*keys)
+
+
+@pytest.fixture
+def moderation(connection, prediction_cache):
+    return ModerationRepository(connection, prediction_cache)
+
+
+@pytest.fixture
+async def api(moderation):
+    app.dependency_overrides[get_moderation_repository] = lambda: moderation
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -100,5 +123,4 @@ async def api(items, connection):
         ) as client:
             yield client
     finally:
-        app.dependency_overrides.pop(get_items_repository)
         app.dependency_overrides.pop(get_moderation_repository)

@@ -1,4 +1,4 @@
-"""One asyncpg connection pool per application lifespan."""
+"""PostgreSQL and Redis connections for the application."""
 
 import os
 from contextlib import asynccontextmanager
@@ -7,7 +7,7 @@ import asyncpg
 from fastapi import FastAPI, Request
 
 from moderation import ModerationRepository
-from repository import ItemsRepository
+from prediction_cache import PredictionCache, create_redis
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:5435/hw"
 TRANSIENT_DATABASE_ERRORS = (
@@ -36,14 +36,12 @@ async def lifespan(app: FastAPI):
     pool = await create_pool()
     app.state.pool = pool
     try:
-        yield
+        async with create_redis() as redis:
+            app.state.prediction_cache = PredictionCache(redis)
+            yield
     finally:
         await pool.close()
 
 
-def get_items_repository(request: Request) -> ItemsRepository:
-    return ItemsRepository(request.app.state.pool)
-
-
 def get_moderation_repository(request: Request) -> ModerationRepository:
-    return ModerationRepository(request.app.state.pool)
+    return ModerationRepository(request.app.state.pool, request.app.state.prediction_cache)

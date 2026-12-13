@@ -1,10 +1,13 @@
 import asyncio
+from functools import partial
 
 import asyncpg
 import httpx
 import pytest
 
+import database
 from main import app
+from prediction_cache import PredictionCache
 from repository import ItemsRepository, UsersRepository
 from schemas import ItemCreate, UserCreate
 
@@ -27,6 +30,7 @@ async def test_create_and_read_item(items, item, seller):
     assert item.description == "It's a city bicycle"
     assert item.category == 7
     assert item.images_qty == 0
+    assert item.is_closed is False
     assert await items.get_by_id(item.id) == item
 
 
@@ -97,8 +101,10 @@ async def test_database_rejects_negative_counts(connection, item, seller, query)
         await connection.execute(query, seller.id)
 
 
-async def test_real_pool_lifecycle(database_url, monkeypatch):
+async def test_real_pool_lifecycle(database_url, redis_url, prediction_cache, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setattr(database, "PredictionCache", partial(PredictionCache, prefix=prediction_cache.prefix))
     # No dependency overrides: exercise application startup, real pool and shutdown.
     async with app.router.lifespan_context(app):
         pool = app.state.pool
@@ -115,6 +121,7 @@ async def test_real_pool_lifecycle(database_url, monkeypatch):
                 response = await client.post("/simple_predict", json={"item_id": item.id})
             assert response.status_code == 200
             assert response.json() is True
+            assert await prediction_cache.get_item(item.id) is True
         finally:
             await pool.execute("DELETE FROM items WHERE id = $1", item.id)
             await pool.execute("DELETE FROM users WHERE id = $1", user.id)

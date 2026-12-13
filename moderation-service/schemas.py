@@ -62,3 +62,4 @@ class ItemCreate(BaseModel):
 
 class Item(ItemCreate):
     id: int
+    is_closed: bool

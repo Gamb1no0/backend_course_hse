@@ -22,10 +22,24 @@ def moderation():
     [{}, {"item_id": None}, {"item_id": 0}, {"item_id": -1}, {"item_id": "1"},
      {"item_id": True}, {"item_id": 1.0}, {"item_id": 2_147_483_648}, {"item_id": 1, "extra": 0}],
 )
-def test_invalid_item_id(client, moderation, body):
-    response = client.post("/async_predict", json=body)
+@pytest.mark.parametrize("path", ["/async_predict", "/close"])
+def test_invalid_item_id(client, moderation, body, path):
+    response = client.post(path, json=body)
     assert response.status_code == 400
     moderation.create_task.assert_not_awaited()
+    moderation.close_item.assert_not_awaited()
+
+
+@pytest.mark.parametrize("closed,status_code", [(True, 204), (False, 404)])
+def test_close(client, moderation, closed, status_code):
+    moderation.close_item.return_value = closed
+    response = client.post("/close", json={"item_id": 42})
+    assert response.status_code == status_code
+    moderation.close_item.assert_awaited_once_with(42)
+    if closed:
+        assert response.content == b""
+    else:
+        assert response.json() == {"detail": "Item not found"}
 
 
 @pytest.mark.parametrize("task_id", ["-1", "0", "true", "1.0", "1.5", "2_147", "2147483648", "abc"])

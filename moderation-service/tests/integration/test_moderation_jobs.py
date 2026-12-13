@@ -15,16 +15,11 @@ from jobs import moderation_monitor as monitor
 from jobs import moderation_worker as worker
 from jobs.outbox_relay import publish_batch
 from main import app
-from moderation import DLQ_TOPIC, REQUESTS_TOPIC, ModerationEvent, ModerationRepository
+from moderation import DLQ_TOPIC, REQUESTS_TOPIC, ModerationEvent
 from repository import ItemsRepository, UsersRepository
 from schemas import ItemCreate, UserCreate
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture
-def moderation(connection):
-    return ModerationRepository(connection)
 
 
 @pytest.fixture
@@ -185,6 +180,18 @@ async def test_worker_skips_duplicate(
     assert consumer.commit.await_count == 2
     consumer.commit.assert_awaited_with({TopicPartition(REQUESTS_TOPIC, message.partition): message.offset + 1})
     producer.send_and_wait.assert_not_awaited()
+
+
+async def test_worker_acknowledges_message_for_closed_item(
+    moderation, pool, item, message, task, producer, consumer, model_sleep,
+):
+    assert await moderation.close_item(item.id) is True
+    await worker.handle_message(pool, producer, consumer, message)
+
+    assert await moderation.get_result(task) is None
+    producer.send_and_wait.assert_not_awaited()
+    model_sleep.assert_not_awaited()
+    consumer.commit.assert_awaited_once()
 
 
 async def test_worker_succeeds_after_two_temporary_errors(

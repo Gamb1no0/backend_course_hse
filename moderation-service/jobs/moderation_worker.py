@@ -59,6 +59,10 @@ async def process_event(pool: asyncpg.Pool, event: ModerationEvent) -> None:
             if not await claim_event(connection, event.event_id):
                 return
 
+            # Use the same item-before-result lock order as closing an item.
+            if await connection.fetchval("SELECT is_closed FROM items WHERE id = $1 FOR SHARE", event.item_id):
+                return
+
             status = await connection.fetchval(
                 "SELECT status FROM moderation_results WHERE id = $1 AND item_id = $2 FOR UPDATE",
                 event.task_id, event.item_id,
