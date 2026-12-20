@@ -1,0 +1,64 @@
+name: Moderation load experiment
+on:
+  push:
+    branches: [hw6-load-tests]
+    paths:
+      - ".github/workflows/measure.yml"
+      - "moderation-service/**"
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: moderation-service
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start clean stack
+        run: |
+          docker compose up -d --wait postgres redis prometheus grafana redpanda
+          docker compose pull k6
+          ./docker/redpanda/create_topics.sh
+          docker compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml
+          python -m pip install -q -r requirements.txt playwright
+          python -m playwright install chromium --only-shell
+          pgmigrate -d db -t latest migrate
+      - name: Measure, trace and capture
+        run: python -u measure.py
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail 20 prometheus grafana
+          tail -10 *.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measurements
+          path: moderation-service/measurements/
+          retention-days: 7
+  evidence:
+    needs: measure
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: hw6-load-tests
+      - uses: actions/download-artifact@v4
+        with:
+          name: measurements
+          path: measurements
+      - name: Save only benchmark evidence on this branch
+        run: |
+          git add measurements/*.png measurements/*.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Save k6 summaries and monitoring screenshots"
+          git push origin HEAD:hw6-load-tests

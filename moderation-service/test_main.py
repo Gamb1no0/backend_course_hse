@@ -108,6 +108,7 @@ def test_documentation(client):
     schema = client.get("/openapi.json").json()
     assert set(schema["paths"]) == {
         "/predict", "/simple_predict", "/async_predict", "/moderation_result/{task_id}", "/close",
+        "/health/live", "/health/ready", "/metrics",
     }
     responses = schema["paths"]["/predict"]["post"]["responses"]
     assert {"200", "400", "500"} <= responses.keys()

@@ -2,6 +2,8 @@ import os
 from collections.abc import Iterable
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from schemas import ModerationResult
 
@@ -15,8 +17,9 @@ def create_redis(url: str | None = None) -> Redis:
     return Redis.from_url(
         url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL),
         decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
+        socket_connect_timeout=0.15,
+        socket_timeout=0.15,
+        retry=Retry(NoBackoff(), 0),
     )
 
 

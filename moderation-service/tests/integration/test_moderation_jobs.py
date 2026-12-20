@@ -1,5 +1,4 @@
 import json
-from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -38,7 +37,8 @@ async def message(connection, task, item):
 @pytest.fixture
 def pool(connection):
     pool = Mock(spec=asyncpg.Pool)
-    pool.acquire.return_value = nullcontext(connection)
+    pool.acquire = AsyncMock(return_value=connection)
+    pool.release = AsyncMock()
     pool.fetchrow = connection.fetchrow
     return pool
 

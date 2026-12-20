@@ -6,3 +6,4 @@ __pycache__/
 .coverage
 htmlcov/
 moderation-service/logs/
+moderation-service/load/items.json
