@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
+from prometheus_client import REGISTRY
 from redis.exceptions import ConnectionError
 
 from moderation import ModerationRepository
@@ -52,25 +53,29 @@ async def test_close_nonexistent_item_returns_404(api):
     assert response.json() == {"detail": "Item not found"}
 
 
-async def test_close_rolls_back_if_redis_invalidation_fails(
+async def test_close_ignores_stale_keys_if_redis_invalidation_fails(
     api, items, item, moderation, prediction_cache, monkeypatch,
 ):
     task_id = await moderation.create_task(item.id)
     await prediction_cache.set_item(item.id, False)
 
+    before = REGISTRY.get_sample_value("cache_requests_total", {"result": "error"})
+    old_key = prediction_cache._item_key(item.id)
     with monkeypatch.context() as patch:
         patch.setattr(prediction_cache, "delete", AsyncMock(side_effect=ConnectionError("offline")))
-        assert (await api.post("/close", json={"item_id": item.id})).status_code == 500
+        assert (await api.post("/close", json={"item_id": item.id})).status_code == 204
 
-    assert (await items.get_by_id(item.id)).is_closed is False
-    assert await moderation.get_result(task_id) is not None
-    assert await prediction_cache.get_item(item.id) is False
+    assert REGISTRY.get_sample_value("cache_requests_total", {"result": "error"}) - before == 1
+    assert await prediction_cache.redis.exists(old_key)
+    assert (await items.get_by_id(item.id)).is_closed is True
+    assert await moderation.get_result(task_id) is None
+    assert (await api.post("/simple_predict", json={"item_id": item.id})).status_code == 404
     assert (await api.post("/close", json={"item_id": item.id})).status_code == 204
     assert await prediction_cache.get_item(item.id) is None
 
 
 async def test_close_during_inference_prevents_cache_refill(database_url, prediction_cache):
-    async with asyncpg.create_pool(database_url, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(database_url, min_size=1, max_size=1) as pool:
         items = ItemsRepository(pool)
         moderation = ModerationRepository(pool, prediction_cache)
         seller = await UsersRepository(pool).create(UserCreate(first_name="Test", last_name="Seller"))

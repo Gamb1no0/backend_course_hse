@@ -100,12 +100,14 @@ async def prediction_cache(redis_url):
     prefix = f"moderation:test:{uuid4().hex}"
     async with create_redis(redis_url) as redis:
         await redis.ping()
+        cache = PredictionCache(redis, prefix=prefix)
         try:
-            yield PredictionCache(redis, prefix=prefix)
+            yield cache
         finally:
-            keys = [key async for key in redis.scan_iter(match=f"{prefix}:*")]
-            if keys:
-                await redis.delete(*keys)
+            for namespace in {prefix, cache.prefix}:
+                keys = [key async for key in redis.scan_iter(match=f"{namespace}:*")]
+                if keys:
+                    await redis.delete(*keys)
 
 
 @pytest.fixture

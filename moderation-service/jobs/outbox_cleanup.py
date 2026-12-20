@@ -30,7 +30,7 @@ async def cleanup(connection: asyncpg.Connection) -> bool:
 
 async def run() -> None:
     pool = await create_pool()
-    async with pool, pool.acquire() as connection:
+    async with pool, pool.acquire(timeout=1) as connection:
         if not await cleanup(connection):
             logger.info("Outbox cleanup is already running")
 

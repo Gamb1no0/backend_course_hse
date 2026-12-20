@@ -2,6 +2,7 @@
 
 import asyncpg
 
+from connections import acquire
 from schemas import Item, ItemCreate, PredictRequest, User, UserCreate
 
 RULES = {"min_images": 1}
@@ -63,14 +64,15 @@ class ItemsRepository:
         return Item(**dict(row)) if row is not None else None
 
     async def get_prediction_data(self, item_id: int) -> PredictRequest | None:
-        row = await self.db.fetchrow(
-            """
-            SELECT i.id AS item_id, i.seller_id, u.is_verified AS is_verified_seller,
-                   i.name, i.description, i.category, i.images_qty
-            FROM items AS i
-            JOIN users AS u ON u.id = i.seller_id
-            WHERE i.id = $1 AND NOT i.is_closed
-            """,
-            item_id,
-        )
+        async with acquire(self.db) as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT i.id AS item_id, i.seller_id, u.is_verified AS is_verified_seller,
+                       i.name, i.description, i.category, i.images_qty
+                FROM items AS i
+                JOIN users AS u ON u.id = i.seller_id
+                WHERE i.id = $1 AND NOT i.is_closed
+                """,
+                item_id,
+            )
         return PredictRequest(**dict(row)) if row is not None else None

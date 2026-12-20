@@ -1,7 +1,10 @@
 import os
 from collections.abc import Iterable
+from uuid import uuid4
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from schemas import ModerationResult
 
@@ -15,19 +18,25 @@ def create_redis(url: str | None = None) -> Redis:
     return Redis.from_url(
         url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL),
         decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
+        socket_connect_timeout=0.15,
+        socket_timeout=0.15,
+        retry=Retry(NoBackoff(), 0),
     )
 
 
 class PredictionCache:
     def __init__(
-        self, redis: Redis, *, prefix: str = "moderation:predictions",
+        self, redis: Redis, *, prefix: str | None = None,
         ttl_seconds: int = PREDICTION_TTL_SECONDS,
     ):
         self.redis = redis
-        self.prefix = prefix
+        self.prefix = prefix or self.new_prefix()
         self.ttl_seconds = ttl_seconds
+
+    @staticmethod
+    def new_prefix() -> str:
+        # Single API process. Never reuse keys whose invalidation may have failed.
+        return f"moderation:predictions:{uuid4().hex}"
 
     def _item_key(self, item_id: int) -> str:
         return f"{self.prefix}:item:{item_id}"

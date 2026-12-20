@@ -3,6 +3,8 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tracing import trace_id
+
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 AUDIT_LOG = LOG_DIR / "predictions.jsonl"
 logger = logging.getLogger(__name__)
@@ -10,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 def log_prediction(item_id: int, result: bool, endpoint: str) -> None:
     entry = {
+        "trace_id": trace_id.get(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "item_id": item_id,
         "result": result,

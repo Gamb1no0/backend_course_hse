@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import random
 import signal
 from base64 import b64encode
@@ -11,14 +12,18 @@ from uuid import UUID
 import asyncpg
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRecord, TopicPartition
 from aiokafka.errors import KafkaError
+from prometheus_client import start_http_server
 from pydantic import TypeAdapter, ValidationError
 
+import metrics
 import service
+from connections import acquire
 from database import TRANSIENT_DATABASE_ERRORS, create_pool
 from jobs.kafka import bootstrap_servers, create_producer
 from moderation import DLQ_TOPIC, REQUESTS_TOPIC, ModerationEvent
 from repository import ItemsRepository
 from schemas import PositiveId
+from tracing import configure_logging, trace, trace_id
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
@@ -55,14 +60,37 @@ async def claim_event(connection: asyncpg.Connection, event_id: UUID) -> bool:
 
 async def process_event(pool: asyncpg.Pool, event: ModerationEvent) -> None:
     try:
-        async with pool.acquire() as connection, connection.transaction():
+        # A cheap pre-check avoids inference on redelivery. A concurrent worker
+        # can still win the race, so claim_event below remains authoritative.
+        async with acquire(pool) as connection:
+            skip = await connection.fetchval(
+                """
+                SELECT EXISTS(SELECT 1 FROM processed_events WHERE event_id = $1)
+                    OR EXISTS(SELECT 1 FROM items WHERE id = $2 AND is_closed)
+                """,
+                event.event_id, event.item_id,
+            )
+        if skip:
+            metrics.messages.labels("duplicate").inc()
+            return
+
+        try:
+            passed = await service.simple_predict(event.item_id, ItemsRepository(pool))
+        except service.ItemNotFoundError:
+            async with acquire(pool) as connection:
+                if await connection.fetchval("SELECT is_closed FROM items WHERE id = $1", event.item_id):
+                    metrics.messages.labels("duplicate").inc()
+                    return
+            raise
+
+        async with acquire(pool) as connection, connection.transaction():
             if not await claim_event(connection, event.event_id):
+                metrics.messages.labels("duplicate").inc()
                 return
-
-            # Use the same item-before-result lock order as closing an item.
+            # Close can commit while the model runs. Lock item before result.
             if await connection.fetchval("SELECT is_closed FROM items WHERE id = $1 FOR SHARE", event.item_id):
+                metrics.messages.labels("duplicate").inc()
                 return
-
             status = await connection.fetchval(
                 "SELECT status FROM moderation_results WHERE id = $1 AND item_id = $2 FOR UPDATE",
                 event.task_id, event.item_id,
@@ -70,20 +98,23 @@ async def process_event(pool: asyncpg.Pool, event: ModerationEvent) -> None:
             if status is None:
                 raise PermanentModerationError(f"Unknown task or item mismatch for task {event.task_id}")
             if status != "pending":
+                metrics.messages.labels("duplicate").inc()
                 return
-
-            passes_moderation = await service.simple_predict(event.item_id, ItemsRepository(connection))
-            await connection.execute(
+            latency = await connection.fetchval(
                 """
                 UPDATE moderation_results
-                SET status = 'completed', is_violation = $2, processed_at = now()
+                SET status = 'completed', is_violation = $2, processed_at = clock_timestamp()
                 WHERE id = $1
+                RETURNING extract(epoch FROM processed_at - created_at)::float8
                 """,
-                event.task_id, not passes_moderation,
+                event.task_id, not passed,
             )
+        metrics.messages.labels("completed").inc()
+        metrics.e2e.observe(latency)
+        logger.info("Completed task %s", event.task_id)
     except service.ItemNotFoundError as exc:
         raise PermanentModerationError(f"Item {event.item_id} was deleted") from exc
-    except TRANSIENT_DATABASE_ERRORS as exc:
+    except (service.ModelError, *TRANSIENT_DATABASE_ERRORS) as exc:
         raise TemporaryModerationError(str(exc) or type(exc).__name__) from exc
 
 
@@ -98,6 +129,7 @@ async def handle_with_retry(
                 return exc, attempt + 1
             logger.warning("Moderation event %s failed on attempt %d: %s", event.event_id, attempt + 1, exc)
             await asyncio.sleep(backoff_delay(attempt))
+            metrics.retries.inc()
         except PermanentModerationError as exc:
             return exc, attempt + 1
         except Exception as exc:
@@ -157,21 +189,29 @@ async def send_to_dlq(
 
     while True:
         try:
-            async with pool.acquire() as connection, connection.transaction():
+            async with acquire(pool) as connection, connection.transaction():
                 if event is not None and not await claim_event(connection, event.event_id):
+                    metrics.messages.labels("duplicate").inc()
                     return
+                latency = None
                 if task_id is not None and item_id is not None:
-                    await connection.execute(
+                    latency = await connection.fetchval(
                         """
                         UPDATE moderation_results
-                        SET status = 'failed', error_message = $3, processed_at = now()
+                        SET status = 'failed', error_message = $3, processed_at = clock_timestamp()
                         WHERE id = $1 AND item_id = $2 AND status = 'pending'
+                        RETURNING extract(epoch FROM processed_at - created_at)::float8
                         """,
                         task_id, item_id, payload["error_message"],
                     )
                 await producer.send_and_wait(
                     DLQ_TOPIC, key=message.key, value=json.dumps(payload).encode(),
+                    headers=[("trace_id", trace_id.get().encode())],
                 )
+                metrics.dlq.inc()
+            metrics.messages.labels("failed").inc()
+            if latency is not None:
+                metrics.e2e.observe(latency)
             return
         except TRANSIENT_DATABASE_ERRORS as exc:
             logger.warning("Could not save failed moderation outcome, retrying: %s", exc)
@@ -179,6 +219,15 @@ async def send_to_dlq(
 
 
 async def handle_message(
+    pool: asyncpg.Pool, producer: AIOKafkaProducer, consumer: AIOKafkaConsumer,
+    message: ConsumerRecord,
+) -> None:
+    header = dict(getattr(message, "headers", ()) or ()).get("trace_id")
+    with trace(header.decode("ascii", errors="replace") if header else None):
+        await process_message(pool, producer, consumer, message)
+
+
+async def process_message(
     pool: asyncpg.Pool, producer: AIOKafkaProducer, consumer: AIOKafkaConsumer,
     message: ConsumerRecord,
 ) -> None:
@@ -249,5 +298,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
+    start_http_server(int(os.getenv("WORKER_METRICS_PORT", "8001")))
     asyncio.run(main())

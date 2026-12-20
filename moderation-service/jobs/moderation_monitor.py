@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import asyncpg
 
 from audit import LOG_DIR
+from connections import acquire
 from database import create_pool
 
 MONITOR_LOG = LOG_DIR / "moderation_monitor.log"
@@ -15,29 +16,30 @@ ALERT_AGE_SECONDS = 600
 async def collect_metrics() -> dict:
     pool = await create_pool()
     try:
-        row = await pool.fetchrow(
-            """
-            SELECT pending_count, oldest_pending_age_seconds,
-                   unpublished_count, oldest_unpublished_age_seconds, failed_last_hour
-            FROM (
-                SELECT count(*) AS pending_count,
-                       extract(epoch FROM now() - min(created_at))::double precision
-                           AS oldest_pending_age_seconds
-                FROM moderation_results WHERE status = 'pending'
-            ) AS pending
-            CROSS JOIN (
-                SELECT count(*) AS unpublished_count,
-                       extract(epoch FROM now() - min(created_at))::double precision
-                           AS oldest_unpublished_age_seconds
-                FROM outbox WHERE published_at IS NULL
-            ) AS unpublished
-            CROSS JOIN (
-                SELECT count(*) AS failed_last_hour
-                FROM moderation_results
-                WHERE status = 'failed' AND processed_at >= now() - interval '1 hour'
-            ) AS failed
-            """
-        )
+        async with acquire(pool) as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT pending_count, oldest_pending_age_seconds,
+                       unpublished_count, oldest_unpublished_age_seconds, failed_last_hour
+                FROM (
+                    SELECT count(*) AS pending_count,
+                           extract(epoch FROM now() - min(created_at))::double precision
+                               AS oldest_pending_age_seconds
+                    FROM moderation_results WHERE status = 'pending'
+                ) AS pending
+                CROSS JOIN (
+                    SELECT count(*) AS unpublished_count,
+                           extract(epoch FROM now() - min(created_at))::double precision
+                               AS oldest_unpublished_age_seconds
+                    FROM outbox WHERE published_at IS NULL
+                ) AS unpublished
+                CROSS JOIN (
+                    SELECT count(*) AS failed_last_hour
+                    FROM moderation_results
+                    WHERE status = 'failed' AND processed_at >= now() - interval '1 hour'
+                ) AS failed
+                """
+            )
     finally:
         await pool.close()
     metrics = dict(row)

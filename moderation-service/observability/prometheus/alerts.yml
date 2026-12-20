@@ -1,0 +1,20 @@
+groups:
+  - name: moderation
+    rules:
+      - alert: SimplePredictErrorBudgetBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict",status=~"5.."}[1h]))
+            / sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict"}[1h]))
+            > 14.4 * (1 - 0.995)
+          ) and (
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict",status=~"5.."}[5m]))
+            / sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict"}[5m]))
+            > 14.4 * (1 - 0.995)
+          )
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "POST /simple_predict burns its availability budget above 14.4x"
+          description: "5xx share exceeds 7.2% on both 1h and 5m windows. Check model, pool and Redis panels."

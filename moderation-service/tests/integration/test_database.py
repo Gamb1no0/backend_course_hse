@@ -126,3 +126,15 @@ async def test_real_pool_lifecycle(database_url, redis_url, prediction_cache, mo
             await pool.execute("DELETE FROM items WHERE id = $1", item.id)
             await pool.execute("DELETE FROM users WHERE id = $1", user.id)
     assert pool.is_closing()
+
+
+async def test_exhausted_pool_returns_503_then_recovers(api, moderation, database_url):
+    async with asyncpg.create_pool(database_url, min_size=1, max_size=1) as pool:
+        moderation.db = pool
+        body = {"item_id": 2_147_483_647}
+        async with pool.acquire(timeout=2):
+            async with asyncio.timeout(1.5):
+                response = await api.post("/simple_predict", json=body)
+            assert response.status_code == 503
+        # The next lookup reaches the database after the slot is released.
+        assert (await api.post("/simple_predict", json=body)).status_code == 404

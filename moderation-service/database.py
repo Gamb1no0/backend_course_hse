@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 
 from moderation import ModerationRepository
 from prediction_cache import PredictionCache, create_redis
+from tracing import configure_logging
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:5435/hw"
 TRANSIENT_DATABASE_ERRORS = (
@@ -24,15 +25,16 @@ TRANSIENT_DATABASE_ERRORS = (
 async def create_pool() -> asyncpg.Pool:
     return await asyncpg.create_pool(
         os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL),
-        min_size=1,
+        min_size=0,
         max_size=10,
-        timeout=5,
+        timeout=2,
         command_timeout=5,
     )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging()
     pool = await create_pool()
     app.state.pool = pool
     try:
@@ -43,5 +45,5 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def get_moderation_repository(request: Request) -> ModerationRepository:
+async def get_moderation_repository(request: Request) -> ModerationRepository:
     return ModerationRepository(request.app.state.pool, request.app.state.prediction_cache)

@@ -85,6 +85,7 @@ def test_background_audit(client, moderation, audit_log):
     assert len(lines) == 1
     entry = json.loads(lines[0])
     assert datetime.fromisoformat(entry.pop("timestamp")).tzinfo is not None
+    assert entry.pop("trace_id") == response.headers["X-Request-ID"]
     assert entry == {"item_id": 1, "result": response.json(), "endpoint": "/simple_predict"}
 
 
