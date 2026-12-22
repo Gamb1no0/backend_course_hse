@@ -7,3 +7,4 @@ __pycache__/
 htmlcov/
 moderation-service/logs/
 moderation-service/load/items.json
+.ruff_cache/

@@ -51,8 +51,31 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: moderation-service/requirements.txt
-      - run: python -m pip install -r requirements.txt
+      - run: sh scripts/install.sh
+      - run: docker compose config --quiet
+      - run: python -m pytest -q -m "not integration"
       - run: pgmigrate -d db -t latest migrate
-      - run: python -m pytest -q
+      - run: python -m pytest -q -m integration
       - name: Check repeatability
         run: python -m pytest -q -m integration
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: moderation-service
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait --build --wait-timeout 180
+      - name: Check HTTP, Kafka, worker, Redis and Prometheus
+        run: docker compose exec -T api python -m scripts.demo
+      - name: Check Grafana provisioning
+        run: curl -fsS --retry 8 --retry-delay 3 --retry-all-errors http://127.0.0.1:3000/api/dashboards/uid/moderation > /dev/null
+      - name: Check burn rate alert
+        run: docker compose exec -T -w /etc/prometheus prometheus promtool test rules tests.yml
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --tail=80
+      - if: always()
+        run: docker compose down

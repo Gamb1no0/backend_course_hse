@@ -5,19 +5,19 @@ from unittest.mock import AsyncMock, Mock
 import asyncpg
 import httpx
 import pytest
-from prometheus_client import REGISTRY
 from aiokafka import TopicPartition
 from aiokafka.errors import KafkaConnectionError
+from prometheus_client import REGISTRY
 
-import database
-import service
 from jobs import moderation_monitor as monitor
-from jobs import moderation_worker as worker
-from jobs.outbox_relay import measure_outbox, publish_batch
 from main import app
-from moderation import DLQ_TOPIC, REQUESTS_TOPIC, ModerationEvent
-from repository import ItemsRepository, UsersRepository
-from schemas import ItemCreate, UserCreate
+from models.events import DLQ_TOPIC, REQUESTS_TOPIC, ModerationEvent
+from models.schemas import ItemCreate, UserCreate
+from repositories.advertisements import ItemsRepository
+from repositories.users import UsersRepository
+from services import model as service
+from workers import moderation_worker as worker
+from workers.outbox_relay import measure_outbox, publish_batch
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +31,11 @@ async def task(moderation, item):
 async def message(connection, task, item):
     value = await connection.fetchval("SELECT payload FROM outbox WHERE key = $1", str(item.id))
     return SimpleNamespace(
-        topic=REQUESTS_TOPIC, key=str(item.id).encode(), value=value.encode(), partition=1, offset=3,
+        topic=REQUESTS_TOPIC,
+        key=str(item.id).encode(),
+        value=value.encode(),
+        partition=1,
+        offset=3,
     )
 
 
@@ -63,7 +67,9 @@ def sleep(monkeypatch):
 async def test_accept_task(api, connection, item, monkeypatch):
     prediction = AsyncMock()
     monkeypatch.setattr(service, "simple_predict", prediction)
-    response = await api.post("/async_predict", json={"item_id": item.id}, headers={"X-Request-ID": "demo-42"})
+    response = await api.post(
+        "/async_predict", json={"item_id": item.id}, headers={"X-Request-ID": "demo-42"}
+    )
     assert response.status_code == 202
     task_id = response.json()["task_id"]
     assert response.json() == {"task_id": task_id, "status": "pending"}
@@ -74,9 +80,14 @@ async def test_accept_task(api, connection, item, monkeypatch):
     assert row["key"] == str(item.id)
     assert row["published_at"] is None
     assert (event.event_id, event.task_id, event.item_id, event.created_at) == (
-        row["event_id"], task_id, item.id, row["created_at"],
+        row["event_id"],
+        task_id,
+        item.id,
+        row["created_at"],
     )
-    assert await connection.fetchval("SELECT item_id FROM moderation_results WHERE id = $1", task_id) == item.id
+    assert (
+        await connection.fetchval("SELECT item_id FROM moderation_results WHERE id = $1", task_id) == item.id
+    )
     prediction.assert_not_awaited()
 
 
@@ -98,12 +109,18 @@ async def test_get_result(api, connection, task, status, is_violation, error):
             UPDATE moderation_results SET status = $2, is_violation = $3,
                 error_message = $4, processed_at = now() WHERE id = $1
             """,
-            task, status, is_violation, error,
+            task,
+            status,
+            is_violation,
+            error,
         )
     response = await api.get(f"/moderation_result/{task}")
     assert response.status_code == 200
     assert response.json() == {
-        "task_id": task, "status": status, "is_violation": is_violation, "error_message": error,
+        "task_id": task,
+        "status": status,
+        "is_violation": is_violation,
+        "error_message": error,
     }
 
 
@@ -130,12 +147,14 @@ async def test_failed_outbox_insert_rolls_back_task(database_url, monkeypatch):
             ) as client:
                 response = await client.post("/async_predict", json={"item_id": item.id})
             assert response.status_code == 500
-            assert not await pool.fetchval("SELECT EXISTS(SELECT 1 FROM moderation_results WHERE item_id = $1)", item.id)
+            assert not await pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM moderation_results WHERE item_id = $1)", item.id
+            )
         finally:
             await pool.execute("ALTER TABLE outbox DROP CONSTRAINT reject_event")
             await pool.execute("DELETE FROM outbox WHERE key = $1", str(item.id))
             await pool.execute("DELETE FROM moderation_results WHERE item_id = $1", item.id)
-            await pool.execute("DELETE FROM items WHERE id = $1", item.id)
+            await pool.execute("DELETE FROM advertisements WHERE id = $1", item.id)
             await pool.execute("DELETE FROM users WHERE id = $1", seller.id)
 
 
@@ -168,9 +187,18 @@ async def test_relay_keeps_event_when_kafka_fails(connection, task, producer):
 
 @pytest.mark.parametrize("images", [0, 1])
 async def test_worker_skips_duplicate(
-    connection, pool, message, task, item, moderation, producer, consumer, monkeypatch, images,
+    connection,
+    pool,
+    message,
+    task,
+    item,
+    moderation,
+    producer,
+    consumer,
+    monkeypatch,
+    images,
 ):
-    await connection.execute("UPDATE items SET images_qty = $1 WHERE id = $2", images, item.id)
+    await connection.execute("UPDATE advertisements SET images_qty = $1 WHERE id = $2", images, item.id)
     prediction = AsyncMock(wraps=service.simple_predict)
     monkeypatch.setattr(service, "simple_predict", prediction)
     before = REGISTRY.get_sample_value("moderation_task_e2e_seconds_count")
@@ -187,12 +215,21 @@ async def test_worker_skips_duplicate(
     assert prediction.await_count == 1
     assert await connection.fetchval("SELECT count(*) FROM processed_events") == 1
     assert consumer.commit.await_count == 2
-    consumer.commit.assert_awaited_with({TopicPartition(REQUESTS_TOPIC, message.partition): message.offset + 1})
+    consumer.commit.assert_awaited_with(
+        {TopicPartition(REQUESTS_TOPIC, message.partition): message.offset + 1}
+    )
     producer.send_and_wait.assert_not_awaited()
 
 
 async def test_worker_acknowledges_message_for_closed_item(
-    moderation, pool, item, message, task, producer, consumer, model_sleep,
+    moderation,
+    pool,
+    item,
+    message,
+    task,
+    producer,
+    consumer,
+    model_sleep,
 ):
     assert await moderation.close_item(item.id) is True
     await worker.handle_message(pool, producer, consumer, message)
@@ -204,7 +241,14 @@ async def test_worker_acknowledges_message_for_closed_item(
 
 
 async def test_worker_succeeds_after_two_temporary_errors(
-    pool, message, task, moderation, producer, consumer, sleep, monkeypatch,
+    pool,
+    message,
+    task,
+    moderation,
+    producer,
+    consumer,
+    sleep,
+    monkeypatch,
 ):
     retries = REGISTRY.get_sample_value("moderation_retries_total")
     prediction = AsyncMock(side_effect=[service.ModelTimeout("timeout"), TimeoutError(), False])
@@ -222,7 +266,17 @@ async def test_worker_succeeds_after_two_temporary_errors(
 
 @pytest.mark.parametrize("temporary", [False, True])
 async def test_worker_sends_failure_to_dlq(
-    connection, pool, message, item, task, moderation, producer, consumer, sleep, monkeypatch, temporary,
+    connection,
+    pool,
+    message,
+    item,
+    task,
+    moderation,
+    producer,
+    consumer,
+    sleep,
+    monkeypatch,
+    temporary,
 ):
     retries = REGISTRY.get_sample_value("moderation_retries_total")
     dlq_count = REGISTRY.get_sample_value("moderation_dlq_total")
@@ -232,7 +286,7 @@ async def test_worker_sends_failure_to_dlq(
         prediction = AsyncMock(side_effect=TimeoutError("model timed out"))
         error_type, attempts = "TemporaryModerationError", 3
     else:
-        await connection.execute("DELETE FROM items WHERE id = $1", item.id)
+        await connection.execute("DELETE FROM advertisements WHERE id = $1", item.id)
         prediction = AsyncMock(wraps=service.simple_predict)
         error_type, attempts = "PermanentModerationError", 1
     monkeypatch.setattr(service, "simple_predict", prediction)
@@ -252,7 +306,9 @@ async def test_worker_sends_failure_to_dlq(
     dlq = json.loads(kwargs["value"])
     assert dlq["original_message"] == json.loads(message.value)
     assert (dlq["topic"], dlq["partition"], dlq["offset"]) == (
-        message.topic, message.partition, message.offset,
+        message.topic,
+        message.partition,
+        message.offset,
     )
     assert dlq["error_type"] == error_type
     assert dlq["attempts"] == attempts
@@ -270,9 +326,16 @@ async def test_worker_sends_failure_to_dlq(
 
 
 async def test_worker_keeps_offset_when_dlq_is_unavailable(
-    connection, pool, message, item, task, moderation, producer, consumer,
+    connection,
+    pool,
+    message,
+    item,
+    task,
+    moderation,
+    producer,
+    consumer,
 ):
-    await connection.execute("DELETE FROM items WHERE id = $1", item.id)
+    await connection.execute("DELETE FROM advertisements WHERE id = $1", item.id)
     producer.send_and_wait.side_effect = KafkaConnectionError("offline")
     with pytest.raises(KafkaConnectionError):
         await worker.handle_message(pool, producer, consumer, message)
@@ -311,9 +374,12 @@ async def test_monitor_reports_backlog(connection, pool, moderation, task, item,
     await connection.execute("UPDATE outbox SET created_at = now() - interval '2 minutes'")
     monkeypatch.setattr(monitor, "create_pool", AsyncMock(return_value=pool))
     assert await monitor.collect_metrics() == {
-        "pending_count": 1, "oldest_pending_age_seconds": 660.0,
-        "unpublished_count": 2, "oldest_unpublished_age_seconds": 120.0,
-        "failed_last_hour": 1, "alert": True,
+        "pending_count": 1,
+        "oldest_pending_age_seconds": 660.0,
+        "unpublished_count": 2,
+        "oldest_unpublished_age_seconds": 120.0,
+        "failed_last_hour": 1,
+        "alert": True,
     }
 
 
@@ -346,10 +412,10 @@ async def test_worker_times_out_then_recovers(pool, message, producer, consumer,
 
     async def delayed_once(_seconds):
         if not sleep.await_count:
-            await asyncio.sleep(.05)
+            await asyncio.sleep(0.05)
 
     monkeypatch.setattr(service, "sleep", delayed_once)
-    monkeypatch.setattr(service, "MODEL_TIMEOUT_S", .005)
+    monkeypatch.setattr(service, "MODEL_TIMEOUT_S", 0.005)
     retries = REGISTRY.get_sample_value("moderation_retries_total")
     timeouts = REGISTRY.get_sample_value("model_predictions_total", {"result": "timeout"})
     await worker.handle_message(pool, producer, consumer, message)

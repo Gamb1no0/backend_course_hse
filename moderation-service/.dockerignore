@@ -1,0 +1,13 @@
+.git
+.env*
+.venv
+**/__pycache__
+**/.pytest_cache
+.pytest_cache
+.ruff_cache
+logs
+load/items.json
+docs
+*.log
+*.md
+*.mp4

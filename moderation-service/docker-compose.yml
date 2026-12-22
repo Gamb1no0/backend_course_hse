@@ -1,12 +1,73 @@
+x-app: &app
+  build: .
+  environment:
+    DATABASE_URL: postgresql://postgres:postgres@postgres:5432/hw
+    TEST_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/hw
+    REDIS_URL: redis://redis:6379/0
+    TEST_REDIS_URL: redis://redis:6379/0
+    KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+    KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-moderation-worker}
+    CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-300}
+    DB_ACQUIRE_TIMEOUT_S: ${DB_ACQUIRE_TIMEOUT_S:-0.25}
+    MODEL_DELAY_MIN_S: ${MODEL_DELAY_MIN_S:-0.05}
+    MODEL_DELAY_MAX_S: ${MODEL_DELAY_MAX_S:-0.3}
+    MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-3}
+    MODEL_MAX_CONCURRENCY: ${MODEL_MAX_CONCURRENCY:-32}
+    MODEL_QUEUE_TIMEOUT_S: ${MODEL_QUEUE_TIMEOUT_S:-0.05}
+    MODEL_FAILURE_RATE: ${MODEL_FAILURE_RATE:-0}
+    PROMETHEUS_URL: http://prometheus:9090
+    METRICS_HOST: "0.0.0.0"
+    ITEMS_PATH: /fixtures/items.json
+  depends_on:
+    init:
+      condition: service_completed_successfully
+
 services:
+  init:
+    <<: *app
+    command: ["sh", "scripts/bootstrap.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - audit_data:/app/logs
+      - load_data:/fixtures
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  relay:
+    <<: *app
+    command: ["python", "-m", "workers.outbox_relay"]
+    ports:
+      - "127.0.0.1:8002:8002"
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "workers.moderation_worker"]
+    stop_grace_period: 45s
+    ports:
+      - "127.0.0.1:8001:8001"
+
   prometheus:
     image: prom/prometheus:v2.54.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
-      - --web.enable-lifecycle
       - --storage.tsdb.retention.time=31d
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./observability/prometheus:/etc/prometheus:ro
       - prom_data:/prometheus
@@ -19,7 +80,7 @@ services:
       - prometheus
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -29,12 +90,13 @@ services:
   k6:
     image: grafana/k6:0.54.0
     profiles: ["load"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     environment:
-      BASE_URL: http://host.docker.internal:8000
+      ITEMS_PATH: /fixtures/items.json
+      BASE_URL: http://api:8000
+      K6_NO_USAGE_REPORT: "true"
     volumes:
       - ./load:/scripts:ro
+      - load_data:/fixtures:ro
 
   redis:
     image: redis:7.4.7-alpine
@@ -54,7 +116,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5435:5432"
+      - "127.0.0.1:5435:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -83,7 +145,7 @@ services:
       - --advertise-kafka-addr
       - PLAINTEXT://redpanda:29092,OUTSIDE://localhost:9092
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     volumes:
       - redpanda_data:/var/lib/redpanda/data
     healthcheck:
@@ -100,9 +162,11 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:29092
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
 volumes:
   prom_data:
   pg_data:
   redpanda_data:
+  audit_data:
+  load_data:

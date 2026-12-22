@@ -3,9 +3,10 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 
-from database import create_pool
+from clients.postgres.pool import create_pool
 
 
 async def seed(count: int):
@@ -16,12 +17,14 @@ async def seed(count: int):
             )
             rows = await connection.fetch(
                 """
-                INSERT INTO items (seller_id, name, description, category, images_qty)
+                INSERT INTO advertisements (seller_id, name, description, category, images_qty)
                 SELECT $1, 'Load item ' || n, '', 7, n % 2 FROM generate_series(1, $2::integer) n
                 RETURNING id
-                """, seller, count,
+                """,
+                seller,
+                count,
             )
-    path = Path(__file__).resolve().parents[1] / "load" / "items.json"
+    path = Path(os.getenv("ITEMS_PATH", Path(__file__).resolve().parents[1] / "load" / "items.json"))
     path.write_text(json.dumps([row["id"] for row in rows]), encoding="utf-8")
     print(f"Saved {len(rows)} item IDs to {path}")
 

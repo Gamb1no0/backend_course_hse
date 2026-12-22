@@ -1,0 +1,32 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 5s
+tests:
+  - interval: 5s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",path="/simple_predict",status="200"}'
+        values: '0+90x30'
+      - series: 'http_requests_total{job="api",method="POST",path="/simple_predict",status="503"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20s
+        alertname: SimplePredictErrorBudgetBurn
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: SimplePredictErrorBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "POST /simple_predict burns its availability budget above 14.4x"
+              description: "5xx share exceeds 7.2% on both 1h and 5m windows. Check model, pool and Redis panels."
+  - interval: 5s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",path="/simple_predict",status="200"}'
+        values: '0+98x30'
+      - series: 'http_requests_total{job="api",method="POST",path="/simple_predict",status="503"}'
+        values: '0+2x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SimplePredictErrorBudgetBurn
+        exp_alerts: []

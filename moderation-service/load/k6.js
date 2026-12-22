@@ -1,8 +1,9 @@
 import http from 'k6/http';
 import { SharedArray } from 'k6/data';
+import { check } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
-const ids = new SharedArray('items', () => JSON.parse(open('./items.json')));
+const ids = new SharedArray('items', () => JSON.parse(open(__ENV.ITEMS_PATH || './items.json')));
 const base = __ENV.BASE_URL || 'http://localhost:8000';
 const rate = Number(__ENV.RATE || 80);
 const available = new Rate('available');
@@ -22,6 +23,7 @@ export const options = {
   },
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
   thresholds: {
+    checks: ['rate>=0.995'],
     available: ['rate>=0.995'],
     within_latency_slo: ['rate>=0.99'],
     http_req_failed: ['rate<=0.005'],
@@ -35,6 +37,7 @@ export default function () {
     headers: { 'Content-Type': 'application/json' },
     timeout: '10s',
   });
+  check(res, { 'HTTP 200 and boolean': r => r.status === 200 && ['true', 'false'].includes(r.body) });
   available.add(res.status > 0 && res.status < 500);
   fast.add(res.status > 0 && res.timings.duration <= 350);
   if (res.status === 200) success.add(res.timings.duration);

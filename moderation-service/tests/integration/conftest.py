@@ -1,22 +1,25 @@
 import os
-from pathlib import Path
 import subprocess
 import sysconfig
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import uuid4
 
 import asyncpg
 import httpx
 import psycopg2
-from psycopg2 import sql
 import pytest
+from psycopg2 import sql
 
-from database import DEFAULT_DATABASE_URL, get_moderation_repository
+from clients.postgres.moderation import PostgresModerationStorage
+from clients.redis.predictions import PredictionCache, create_redis
 from main import app
-from moderation import ModerationRepository
-from prediction_cache import DEFAULT_REDIS_URL, PredictionCache, create_redis
-from repository import ItemsRepository, UsersRepository
-from schemas import ItemCreate, UserCreate
+from models.schemas import ItemCreate, UserCreate
+from repositories.advertisements import ItemsRepository
+from repositories.moderation import ModerationRepository
+from repositories.users import UsersRepository
+from routes.dependencies import get_moderation_repository
+from settings import DEFAULT_DATABASE_URL, DEFAULT_REDIS_URL
 
 
 @pytest.fixture(scope="session")
@@ -38,9 +41,18 @@ def database_url():
                 "pgmigrate.exe" if os.name == "nt" else "pgmigrate"
             )
             command = [
-                str(migration_cli), "-d", str(Path(__file__).resolve().parents[2] / "db"),
-                "-c", admin_url, "-m", name, "-t", "latest", "migrate",
-                "-s", f"SET search_path TO {name}",
+                str(migration_cli),
+                "-d",
+                str(Path(__file__).resolve().parents[2] / "db"),
+                "-c",
+                admin_url,
+                "-m",
+                name,
+                "-t",
+                "latest",
+                "migrate",
+                "-s",
+                f"SET search_path TO {name}",
             ]
             # Applying the same migrations twice must be safe.
             for _ in range(2):
@@ -77,17 +89,27 @@ def items(connection):
 
 @pytest.fixture
 async def seller(users):
-    return await users.create(UserCreate(
-        first_name="Иван", last_name="O'Connor", is_verified=False, violations_qty=2,
-    ))
+    return await users.create(
+        UserCreate(
+            first_name="Иван",
+            last_name="O'Connor",
+            is_verified=False,
+            violations_qty=2,
+        )
+    )
 
 
 @pytest.fixture
 async def item(items, seller):
-    return await items.create(ItemCreate(
-        seller_id=seller.id, name="Велосипед", description="It's a city bicycle",
-        category=7, images_qty=0,
-    ))
+    return await items.create(
+        ItemCreate(
+            seller_id=seller.id,
+            name="Велосипед",
+            description="It's a city bicycle",
+            category=7,
+            images_qty=0,
+        )
+    )
 
 
 @pytest.fixture
@@ -112,7 +134,7 @@ async def prediction_cache(redis_url):
 
 @pytest.fixture
 def moderation(connection, prediction_cache):
-    return ModerationRepository(connection, prediction_cache)
+    return ModerationRepository(PostgresModerationStorage(connection), prediction_cache)
 
 
 @pytest.fixture

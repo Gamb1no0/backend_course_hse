@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from prediction_cache import PREDICTION_TTL_SECONDS, PredictionCache
-from schemas import ModerationResult
+from clients.redis.predictions import PREDICTION_TTL_SECONDS, PredictionCache
+from models.schemas import ModerationResult
 
 pytestmark = pytest.mark.integration
 
@@ -43,7 +43,11 @@ async def test_redis_expires_predictions(prediction_cache):
 
 
 async def test_simple_prediction_cache_hit_skips_sql_and_inference(
-    api, item, connection, prediction_cache, model_sleep,
+    api,
+    item,
+    connection,
+    prediction_cache,
+    model_sleep,
 ):
     first = await api.post("/simple_predict", json={"item_id": item.id})
     assert first.status_code == 200

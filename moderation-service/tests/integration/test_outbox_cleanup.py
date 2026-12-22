@@ -19,22 +19,30 @@ async def test_cleanup_removes_only_expired_rows(connection):
             ($3, 'moderation.requests', '1', '{}', now() - interval '24 hours'),
             ($4, 'moderation.requests', '1', '{}', now() - interval '25 hours')
         """,
-        unpublished, recent, boundary, expired,
+        unpublished,
+        recent,
+        boundary,
+        expired,
     )
     await connection.execute(
         """
         INSERT INTO processed_events (event_id, processed_at)
         VALUES ($1, now()), ($2, now() - interval '168 hours'), ($3, now() - interval '169 hours')
         """,
-        recent, boundary, expired,
+        recent,
+        boundary,
+        expired,
     )
 
     assert await cleanup(connection) is True
     assert {row["event_id"] for row in await connection.fetch("SELECT event_id FROM outbox")} == {
-        unpublished, recent, boundary,
+        unpublished,
+        recent,
+        boundary,
     }
     assert {row["event_id"] for row in await connection.fetch("SELECT event_id FROM processed_events")} == {
-        recent, boundary,
+        recent,
+        boundary,
     }
 
 

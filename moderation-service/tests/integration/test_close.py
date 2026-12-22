@@ -6,15 +6,23 @@ import pytest
 from prometheus_client import REGISTRY
 from redis.exceptions import ConnectionError
 
-from moderation import ModerationRepository
-from repository import ItemsRepository, UsersRepository
-from schemas import ItemCreate, UserCreate
+from clients.postgres.moderation import PostgresModerationStorage
+from models.schemas import ItemCreate, UserCreate
+from repositories.advertisements import ItemsRepository
+from repositories.moderation import ModerationRepository
+from repositories.users import UsersRepository
 
 pytestmark = pytest.mark.integration
 
 
 async def test_close_removes_predictions_and_rejects_new_ones(
-    api, connection, items, item, moderation, prediction_cache, seller,
+    api,
+    connection,
+    items,
+    item,
+    moderation,
+    prediction_cache,
+    seller,
 ):
     unrelated = await items.create(ItemCreate(seller_id=seller.id, name="Other", description="", category=7))
     unrelated_task = await moderation.create_task(unrelated.id)
@@ -34,7 +42,9 @@ async def test_close_removes_predictions_and_rejects_new_ones(
     assert response.status_code == 204
     assert response.content == b""
     assert (await items.get_by_id(item.id)).is_closed is True
-    assert await connection.fetchval("SELECT count(*) FROM moderation_results WHERE item_id = $1", item.id) == 0
+    assert (
+        await connection.fetchval("SELECT count(*) FROM moderation_results WHERE item_id = $1", item.id) == 0
+    )
     assert await prediction_cache.get_item(item.id) is None
     assert await prediction_cache.get_result(completed) is None
     assert await prediction_cache.get_item(unrelated.id) is True
@@ -54,7 +64,12 @@ async def test_close_nonexistent_item_returns_404(api):
 
 
 async def test_close_ignores_stale_keys_if_redis_invalidation_fails(
-    api, items, item, moderation, prediction_cache, monkeypatch,
+    api,
+    items,
+    item,
+    moderation,
+    prediction_cache,
+    monkeypatch,
 ):
     task_id = await moderation.create_task(item.id)
     await prediction_cache.set_item(item.id, False)
@@ -77,7 +92,7 @@ async def test_close_ignores_stale_keys_if_redis_invalidation_fails(
 async def test_close_during_inference_prevents_cache_refill(database_url, prediction_cache):
     async with asyncpg.create_pool(database_url, min_size=1, max_size=1) as pool:
         items = ItemsRepository(pool)
-        moderation = ModerationRepository(pool, prediction_cache)
+        moderation = ModerationRepository(PostgresModerationStorage(pool), prediction_cache)
         seller = await UsersRepository(pool).create(UserCreate(first_name="Test", last_name="Seller"))
         item = await items.create(ItemCreate(seller_id=seller.id, name="Bike", description="", category=7))
         started = asyncio.Event()
@@ -98,5 +113,5 @@ async def test_close_during_inference_prevents_cache_refill(database_url, predic
         finally:
             resume.set()
             await asyncio.gather(result, return_exceptions=True)
-            await pool.execute("DELETE FROM items WHERE id = $1", item.id)
+            await pool.execute("DELETE FROM advertisements WHERE id = $1", item.id)
             await pool.execute("DELETE FROM users WHERE id = $1", seller.id)

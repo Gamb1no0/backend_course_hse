@@ -1,3 +1,5 @@
-# Replace /opt/backend_course_hse with the absolute path to the checkout.
-*/5 * * * * cd /opt/backend_course_hse/moderation-service && /opt/backend_course_hse/moderation-service/.venv/bin/python -m jobs.moderation_monitor >> /opt/backend_course_hse/moderation-service/logs/moderation_monitor_cron.log 2>&1
-0 3 * * * cd /opt/backend_course_hse/moderation-service && /opt/backend_course_hse/moderation-service/.venv/bin/python -m jobs.outbox_cleanup >> /opt/backend_course_hse/moderation-service/logs/outbox_cleanup.log 2>&1
+# Set the absolute checkout path and adjust PATH if your cron cannot find docker.
+PATH=/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin
+SERVICE=/opt/backend_course_hse/moderation-service
+*/5 * * * * cd "$SERVICE" && docker compose exec -T api python -m jobs.moderation_monitor
+0 3 * * * cd "$SERVICE" && docker compose exec -T api python -m jobs.outbox_cleanup >> "$SERVICE/logs/outbox_cleanup.log" 2>&1

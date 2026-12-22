@@ -3,7 +3,8 @@ import logging
 
 import asyncpg
 
-from database import create_pool
+from clients.postgres.pool import create_pool
+from observability.tracing import configure_logging, trace
 
 logger = logging.getLogger(__name__)
 CLEANUP_LOCK_KEY = int.from_bytes(b"modclean", "big")
@@ -36,5 +37,6 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    asyncio.run(run())
+    configure_logging()
+    with trace(None):
+        asyncio.run(run())

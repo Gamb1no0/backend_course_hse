@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 
 import asyncpg
 
-from audit import LOG_DIR
-from connections import acquire
-from database import create_pool
+from clients.postgres.pool import acquire, create_pool
+from observability.tracing import configure_logging, trace, trace_id
+from services.audit import LOG_DIR
 
 MONITOR_LOG = LOG_DIR / "moderation_monitor.log"
 LOCK_FILE = LOG_DIR / "moderation_monitor.lock"
@@ -57,7 +57,7 @@ async def run() -> None:
         except BlockingIOError:
             return
 
-        entry = {"timestamp": datetime.now(timezone.utc).isoformat()}
+        entry = {"trace_id": trace_id.get(), "timestamp": datetime.now(timezone.utc).isoformat()}
         try:
             entry.update(ok=True, **await collect_metrics())
         except (OSError, asyncpg.PostgresError, ValueError) as exc:
@@ -67,4 +67,6 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    configure_logging()
+    with trace(None):
+        asyncio.run(run())
